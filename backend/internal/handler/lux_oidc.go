@@ -30,12 +30,13 @@ import (
 
 // One first-party public native client. Its credentials never work as panel JWTs.
 const (
-	luxIssuer = "https://www.claudeip.online"
-	luxClient = "lux-switch"
-	luxScope  = "openid profile email lux.read"
-	luxLife   = 30 * 24 * time.Hour
-	luxAccess = 10 * time.Minute
-	luxPrefix = "lux:oidc:v1:"
+	luxIssuer     = "https://www.claudeip.online"
+	luxClient     = "lux-switch"
+	luxScope      = "openid profile email lux.read"
+	luxAgentScope = luxScope + " lux.keys"
+	luxLife       = 30 * 24 * time.Hour
+	luxAccess     = 10 * time.Minute
+	luxPrefix     = "lux:oidc:v1:"
 )
 
 var luxRandom = regexp.MustCompile("^[A-Za-z0-9_-]{43}$")
@@ -73,17 +74,19 @@ func luxNew() string          { b := make([]byte, 32); rand.Read(b); return luxB
 func (p *LuxOIDC) Discovery(c *gin.Context) {
 	base := luxIssuer + "/api/v1/lux/"
 	c.JSON(200, gin.H{"issuer": luxIssuer, "authorization_endpoint": luxIssuer + "/lux/authorize", "token_endpoint": base + "token", "revocation_endpoint": base + "revoke", "jwks_uri": base + "jwks", "userinfo_endpoint": base + "userinfo",
-		"response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "subject_types_supported": []string{"public"}, "id_token_signing_alg_values_supported": []string{"RS256"}, "scopes_supported": strings.Fields(luxScope), "token_endpoint_auth_methods_supported": []string{"none"}, "revocation_endpoint_auth_methods_supported": []string{"none"}, "code_challenge_methods_supported": []string{"S256"}})
+		"response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "subject_types_supported": []string{"public"}, "id_token_signing_alg_values_supported": []string{"RS256"}, "scopes_supported": strings.Fields(luxAgentScope), "token_endpoint_auth_methods_supported": []string{"none"}, "revocation_endpoint_auth_methods_supported": []string{"none"}, "code_challenge_methods_supported": []string{"S256"}})
 }
 func (p *LuxOIDC) Keys(c *gin.Context) {
 	c.JSON(200, gin.H{"keys": []gin.H{{"kty": "RSA", "alg": "RS256", "use": "sig", "kid": p.kid, "n": luxB64(p.key.N.Bytes()), "e": luxB64(big.NewInt(int64(p.key.E)).Bytes())}}})
 }
 
 type luxCode struct {
+	Keys                       bool
 	UID, Version               int64
 	Redirect, Challenge, Nonce string
 }
 type luxGrant struct {
+	Keys                                       bool
 	UID, Version, Created, Expiry, AccessUntil int64
 	Access, Refresh                            string
 }
@@ -102,7 +105,7 @@ func luxValid(q url.Values) bool {
 			return false
 		}
 	}
-	return port >= 1024 && port <= 65535 && q.Get("client_id") == luxClient && q.Get("scope") == luxScope && q.Get("response_type") == "code" && q.Get("code_challenge_method") == "S256" && luxRandom.MatchString(q.Get("code_challenge")) && luxRandom.MatchString(q.Get("state")) && luxRandom.MatchString(q.Get("nonce"))
+	return port >= 1024 && port <= 65535 && q.Get("client_id") == luxClient && (q.Get("scope") == luxScope || q.Get("scope") == luxAgentScope) && q.Get("response_type") == "code" && q.Get("code_challenge_method") == "S256" && luxRandom.MatchString(q.Get("code_challenge")) && luxRandom.MatchString(q.Get("state")) && luxRandom.MatchString(q.Get("nonce"))
 }
 func (p *LuxOIDC) Authorize(c *gin.Context) {
 	var in struct {
@@ -131,7 +134,7 @@ func (p *LuxOIDC) Authorize(c *gin.Context) {
 			return
 		}
 		code := luxNew()
-		data, _ := json.Marshal(luxCode{u.ID, u.TokenVersion, q.Get("redirect_uri"), q.Get("code_challenge"), q.Get("nonce")})
+		data, _ := json.Marshal(luxCode{q.Get("scope") == luxAgentScope, u.ID, u.TokenVersion, q.Get("redirect_uri"), q.Get("code_challenge"), q.Get("nonce")})
 		if err := p.db.Set(ctx, luxPrefix+"code:"+luxHash(code), data, 90*time.Second).Err(); err != nil {
 			response.Error(c, 503, "授权服务暂不可用")
 			return
@@ -183,7 +186,7 @@ func (p *LuxOIDC) Token(c *gin.Context) {
 			return
 		}
 		id, nonce = luxNew(), ticket.Nonce
-		g = luxGrant{UID: ticket.UID, Version: ticket.Version, Created: now.Unix(), Expiry: now.Add(luxLife).Unix()}
+		g = luxGrant{Keys: ticket.Keys, UID: ticket.UID, Version: ticket.Version, Created: now.Unix(), Expiry: now.Add(luxLife).Unix()}
 	case "refresh_token":
 		var valid bool
 		id, old, g, valid = p.resolve(ctx, f.Get("refresh_token"), true)
@@ -203,6 +206,9 @@ func (p *LuxOIDC) Token(c *gin.Context) {
 	access, refresh := id+"."+luxNew(), id+"."+luxNew()
 	g.Access, g.Refresh, g.AccessUntil = luxHash(access), luxHash(refresh), min(g.Expiry, now.Add(luxAccess).Unix())
 	result := gin.H{"access_token": access, "token_type": "Bearer", "expires_in": g.AccessUntil - now.Unix(), "refresh_token": refresh, "scope": luxScope}
+	if g.Keys {
+		result["scope"] = luxAgentScope
+	}
 	if nonce != "" {
 		token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{"iss": luxIssuer, "sub": luxID(u.ID), "aud": luxClient, "iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(), "nonce": nonce})
 		token.Header["kid"] = p.kid
@@ -326,6 +332,7 @@ func (p *LuxOIDC) Read(c *gin.Context) {
 	}
 	c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: u.ID, Concurrency: u.Concurrency})
 	c.Set(string(middleware.ContextKeyUserRole), service.RoleUser)
+	c.Set("lux.keys", g.Keys)
 	c.Set("lux.account", u)
 	c.Next()
 }
@@ -335,5 +342,5 @@ func (p *LuxOIDC) Profile(c *gin.Context) {
 		c.JSON(200, gin.H{"sub": luxID(u.ID), "preferred_username": u.Username, "email": u.Email})
 		return
 	}
-	response.Success(c, gin.H{"id": u.ID, "username": u.Username, "email": u.Email, "balance": u.Balance, "concurrency": u.Concurrency})
+	response.Success(c, gin.H{"id": u.ID, "username": u.Username, "email": u.Email, "balance": u.Balance, "concurrency": u.Concurrency, "agent_keys": c.GetBool("lux.keys")})
 }

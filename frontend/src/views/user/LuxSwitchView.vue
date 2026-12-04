@@ -6,8 +6,9 @@
     <h1>允许 LUX-Switch 登录？</h1>
     <p>正在使用 <b>{{ auth.user?.email }}</b> 授权这台电脑。</p>
     <template v-if="valid">
-     <ul><li>查看个人资料、余额和使用统计</li><li>查看模型、分组、渠道状态和订单</li></ul>
-     <p>只读授权，有效期 30 天。应用无法创建密钥、支付或修改账户。</p>
+     <ul><li>查看个人资料、余额和使用统计</li><li>查看模型、分组、渠道状态和订单</li><li v-if="keys"><b>查看、创建并读取 API 密钥，用于配置本机 Agent</b></li></ul>
+     <p v-if="keys">授权有效期 30 天。导入会将所选密钥写入本机个人配置，使用模型将消耗账户额度。撤销授权不会禁用已导入的密钥。</p>
+     <p v-else>只读授权，有效期 30 天。应用无法创建密钥、支付或修改账户。</p>
      <p class="hint">仅当你刚在这台电脑上发起登录时才允许。你可以随时在个人设置里撤销授权。</p>
      <div class="actions">
       <button :disabled="busy" @click="decide(false)">取消</button>
@@ -41,10 +42,11 @@ const route=useRoute()
 const consent=route.path==='/lux/authorize'
 const query=route.fullPath.split('?')[1]?.split('#')[0] || ''
 const q=new URLSearchParams(query)
+const keys=q.get('scope')==='openid profile email lux.read lux.keys'
 const cb=q.get('redirect_uri') || ''
 const port=cb.match(/^http:\/\/127\.0\.0\.1:([1-9]\d{3,4})\/lux\/callback$/)?.[1]
 const valid=window.top===window.self && Number(port)>=1024 && Number(port)<=65535 &&
- q.get('client_id')==='lux-switch' && q.get('scope')==='openid profile email lux.read' &&
+ q.get('client_id')==='lux-switch' && (keys || q.get('scope')==='openid profile email lux.read') &&
  q.get('response_type')==='code' && q.get('code_challenge_method')==='S256' &&
  ['nonce','state','code_challenge'].every(k=>/^[A-Za-z0-9_-]{43}$/.test(q.get(k)||''))
 const busy=ref(false),error=ref('')

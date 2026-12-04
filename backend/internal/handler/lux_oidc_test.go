@@ -47,6 +47,7 @@ func luxFixture(t *testing.T) (*gin.Engine, *LuxOIDC, *service.User) {
 	api.POST("/revoke", p.Revoke)
 	api.GET("/userinfo", p.Read, p.Profile)
 	api.GET("/auth/me", p.Read, p.Profile)
+ registerAgentFixture(api,p)
 	r.GET("/.well-known/openid-configuration", p.Discovery)
 	return r, p, u
 }
@@ -88,7 +89,8 @@ func TestLuxOIDC(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, nonce, id.Claims.(jwt.MapClaims)["nonce"])
 	access := grant["access_token"].(string)
-	require.Equal(t, "46", call("GET", "userinfo", "", access, 200)["sub"])
+	call("GET","agents/keys","",access,403)
+ require.Equal(t, "46", call("GET", "userinfo", "", access, 200)["sub"])
 	require.Len(t, call("GET", "panel/devices", "", "test-panel", 200)["data"], 1)
 	refresh := url.Values{"grant_type": {"refresh_token"}, "client_id": {luxClient}, "refresh_token": {grant["refresh_token"].(string)}}
 	next := call("POST", "token", refresh.Encode(), "", 200)
@@ -105,7 +107,24 @@ func TestLuxOIDC(t *testing.T) {
 	form.Set("code", auth(true).Get("code"))
 	form.Set("code_verifier", luxNew())
 	call("POST", "token", form.Encode(), "", 400)
-	q.Set("redirect_uri", "http://localhost:4455/lux/callback")
+	q.Set("scope",luxAgentScope)
+ form.Set("code_verifier",verifier);form.Set("code",auth(true).Get("code"))
+ grant=call("POST","token",form.Encode(),"",200)
+ require.Equal(t,luxAgentScope,grant["scope"])
+ access=grant["access_token"].(string)
+ keys:=call("GET","agents/keys","",access,200)
+ summary,_:=json.Marshal(keys);require.NotContains(t,string(summary),"fixture-key-")
+ create,_:=json.Marshal(gin.H{"Name":"test","GroupID":12,"RequestID":luxNew()})
+ created:=call("POST","agents/keys",string(create),access,200)
+ require.NotContains(t,created["data"],"key")
+ call("POST","agents/import",`{"Agent":"claude","ID":2,"GroupID":12}`,access,409)
+ result:=call("POST","agents/import",`{"Agent":"codex","ID":2,"GroupID":12}`,access,200)
+ require.Equal(t,"fixture-key-new-0002",result["data"].(map[string]any)["key"])
+ refresh.Set("refresh_token",grant["refresh_token"].(string))
+ renewed:=call("POST","token",refresh.Encode(),"",200)
+ require.Equal(t,luxAgentScope,renewed["scope"])
+ call("GET","agents/keys","",renewed["access_token"].(string),200)
+ q.Set("redirect_uri", "http://localhost:4455/lux/callback")
 	require.False(t, luxValid(q))
 }
 func TestLuxBrowserFixture(t *testing.T) {

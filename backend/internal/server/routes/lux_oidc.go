@@ -33,6 +33,11 @@ func RegisterLuxOIDC(r *gin.Engine, v1 *gin.RouterGroup, h *handler.Handlers, au
 	panel.DELETE("/devices/:id", p.Devices)
 	read := api.Group("", rate.LimitWithOptions("lux-read", 600, time.Minute, mcpRateLimitOptions), p.Read, guard, limiter.Global())
 	read.GET("/userinfo", p.Profile)
+	for _, group := range []*gin.RouterGroup{panel.Group("/agents"), read.Group("/agents", handler.LuxKeyPermission)} {
+		group.GET("/keys", h.APIKey.Agents().LuxList)
+		group.POST("/keys", rate.LimitWithOptions("lux-create", 20, time.Minute, mcpRateLimitOptions), h.APIKey.Agents().LuxCreate)
+		group.POST("/import", rate.LimitWithOptions("lux-import", 30, time.Minute, mcpRateLimitOptions), h.APIKey.Agents().LuxImport)
+	}
 	read.GET("/auth/me", p.Profile)
 	read.GET("/usage/dashboard/stats", limiter.Heavy(), h.Usage.DashboardStats)
 	read.GET("/usage/dashboard/trend", limiter.Heavy(), h.Usage.DashboardTrend)

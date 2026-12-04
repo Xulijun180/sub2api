@@ -110,3 +110,29 @@ func TestSeedancePreservesUpstreamErrorsWithoutRetry(t *testing.T) {
 	require.Contains(t, w.Body.String(), "QuotaExceeded")
 	require.Len(t, upstream.requests, 1)
 }
+
+func TestSeedanceIdempotencyAndReferenceForwarding(t *testing.T) {
+	for _, content := range []string{
+		`[{"type":"text","text":"waves"},{"type":"image_url","image_url":{"url":"https://example.com/a.png"},"role":"first_frame"}]`,
+		`[{"type":"image_url","image_url":{"url":"https://example.com/a.png"},"role":"first_frame"},{"type":"image_url","image_url":{"url":"https://example.com/b.png"},"role":"last_frame"}]`,
+		`[{"type":"image_url","image_url":{"url":"https://example.com/a.png"},"role":"reference_image"},{"type":"video_url","video_url":{"url":"https://example.com/v.mp4"},"role":"reference_video"},{"type":"audio_url","audio_url":{"url":"https://example.com/a.mp3"},"role":"reference_audio"}]`,
+	} {
+		for _, key := range []string{"video-order-001", "video-order-001", "video-order-002", ""} {
+			body := []byte(`{"model":"video","content":` + content + `,"duration":6,"resolution":"720p","ratio":"16:9"}`)
+			upstream := &grokMediaContentUpstreamStub{response: grokMediaContentStatusResponse(`{"id":"task-1"}`)}
+			svc := &OpenAIGatewayService{httpUpstream: upstream}
+			c, _ := grokMediaContentTestContext(http.MethodPost, "/api/v3/contents/generations/tasks", nil)
+			if key != "" {
+				c.Request.Header.Set("Idempotency-Key", key)
+			}
+			_, err := svc.ForwardSeedance(context.Background(), c, seedanceTestAccount(), SeedanceEndpointCreate, "", body)
+			require.NoError(t, err)
+			require.Equal(t, key, upstream.request.Header.Get("Idempotency-Key"))
+			forwarded, err := io.ReadAll(upstream.request.Body)
+			require.NoError(t, err)
+			require.JSONEq(t, content, gjson.GetBytes(forwarded, "content").Raw)
+			require.Equal(t, int64(6), gjson.GetBytes(forwarded, "duration").Int())
+			require.Len(t, upstream.requests, 1)
+		}
+	}
+}

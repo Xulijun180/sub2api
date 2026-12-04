@@ -41,18 +41,48 @@ func (h *OpenAIGatewayHandler) SeedanceTasks(c *gin.Context) {
 // Ark reports actual completion tokens. Never infer tokens from duration or use
 // Grok's per-second video tariff. Repeated polls share the durable task dedup key.
 func prepareSeedanceCompletionBilling(ctx context.Context, h *OpenAIGatewayHandler, key *service.APIKey, subject middleware.AuthSubject, taskID string, result *service.OpenAIForwardResult) *service.OpenAIForwardResult {
-	if result == nil || result.Usage.OutputTokens <= 0 {
+	if result == nil {
 		return nil
 	}
 	pending, err := h.gatewayService.LoadGrokVideoPendingBilling(ctx, taskID, subject.UserID, key.ID)
 	if err != nil || pending == nil {
 		return nil
 	}
+	mode := h.gatewayService.SeedanceMediaBillingMode(ctx, key, pending.Model)
+	pendingMode := pending.SeedanceBillingMode
+	if pendingMode == "" && pending.SeedancePerRequest {
+		pendingMode = service.BillingModePerRequest
+	}
+	mediaBilling := mode == service.BillingModeVideo || mode == service.BillingModePerRequest
+	// The create-time marker prevents retroactive charging of existing tasks.
+	if mode != pendingMode {
+		return nil
+	}
+	if mediaBilling {
+		if !result.SeedanceCompleted {
+			return nil
+		}
+	} else if result.Usage.OutputTokens <= 0 {
+		return nil
+	}
+	merged := *result
+	if mediaBilling {
+		merged.VideoCount = 1
+		if merged.VideoResolution == "" {
+			merged.VideoResolution = pending.VideoResolution
+		}
+		if merged.VideoDurationSeconds <= 0 {
+			merged.VideoDurationSeconds = pending.VideoDurationSeconds
+		}
+		// Per-second billing must not invent a default duration/resolution.
+		if mode == service.BillingModeVideo && (merged.VideoDurationSeconds <= 0 || merged.VideoResolution == "") {
+			return nil
+		}
+	}
 	claimed, err := h.gatewayService.ClaimGrokVideoBilling(ctx, taskID, subject.UserID, key.ID)
 	if err != nil || !claimed {
 		return nil
 	}
-	merged := *result
 	merged.Model = pending.Model
 	merged.BillingModel = firstNonEmptyString(pending.BillingModel, pending.Model)
 	merged.UpstreamModel = firstNonEmptyString(pending.UpstreamModel, result.UpstreamModel)

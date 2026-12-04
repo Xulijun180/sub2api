@@ -115,6 +115,14 @@ func (s *OpenAIGatewayService) ForwardSeedance(ctx context.Context, c *gin.Conte
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
+	// Preserve the caller's operation key exactly; do not generate a new key on
+	// retries or let an account-wide override merge unrelated create requests.
+	if endpoint == SeedanceEndpointCreate {
+		if key := c.GetHeader("Idempotency-Key"); key != "" {
+			req.Header.Set("Idempotency-Key", key)
+		}
+	}
+
 	proxy := ""
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxy = account.Proxy.URL()
@@ -142,14 +150,47 @@ func (s *OpenAIGatewayService) ForwardSeedance(ctx context.Context, c *gin.Conte
 			return nil, fmt.Errorf("seedance create response missing task ID")
 		}
 		result.ResponseID = SeedanceTaskKey(id)
+		result.VideoDurationSeconds = int(gjson.GetBytes(body, "duration").Int())
+		result.VideoResolution = gjson.GetBytes(body, "resolution").String()
 	}
 	if endpoint == SeedanceEndpointStatus {
 		result.ResponseID = taskID
 		result.UpstreamModel = gjson.GetBytes(responseBody, "model").String()
 		if gjson.GetBytes(responseBody, "status").String() == "succeeded" {
 			result.Usage.OutputTokens = max(0, int(gjson.GetBytes(responseBody, "usage.completion_tokens").Int()))
+			result.SeedanceCompleted = strings.TrimSpace(gjson.GetBytes(responseBody, "content.video_url").String()) != ""
+			result.VideoDurationSeconds = int(gjson.GetBytes(responseBody, "duration").Int())
+			result.VideoResolution = gjson.GetBytes(responseBody, "resolution").String()
 		}
 	}
 	writeGrokMediaResponse(c, resp, responseBody, s.responseHeaderFilter)
 	return result, nil
+}
+
+// SeedancePerRequestBillingEnabled requires an explicit group per-request price.
+func SeedancePerRequestBillingEnabled(group *Group, model string) bool {
+	p := matchGroupModelPricing(group, model)
+	return p != nil && p.BillingMode == BillingModePerRequest && p.PerRequestPrice != nil && *p.PerRequestPrice >= 0
+}
+
+// SeedanceMediaBillingMode resolves explicit group/channel media pricing.
+// Never opt historical token tasks into media billing implicitly.
+func (s *OpenAIGatewayService) SeedanceMediaBillingMode(ctx context.Context, key *APIKey, model string) BillingMode {
+	if key == nil || key.Group == nil {
+		return ""
+	}
+	if p := matchGroupModelPricing(key.Group, model); p != nil {
+		if p.BillingMode == BillingModeVideo || p.BillingMode == BillingModePerRequest {
+			return p.BillingMode
+		}
+		return ""
+	}
+	if s == nil || s.resolver == nil {
+		return ""
+	}
+	p := s.resolver.Resolve(ctx, PricingInput{Model: model, GroupID: key.GroupID, Group: key.Group})
+	if p != nil && p.Source == PricingSourceChannel && (p.Mode == BillingModeVideo || p.Mode == BillingModePerRequest) {
+		return p.Mode
+	}
+	return ""
 }

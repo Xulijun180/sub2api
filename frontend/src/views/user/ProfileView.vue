@@ -32,6 +32,8 @@
         </div>
       </div>
 
+      <RouterLink to="/lux/devices" class="card block p-5 font-medium">LUX-Switch · 管理已授权设备 →</RouterLink>
+
       <ProfilePasswordForm />
 
       <ProfileBalanceNotifyCard

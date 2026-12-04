@@ -18,6 +18,12 @@ import { resolveRouteDocumentTitle } from './title'
  * Route definitions with lazy loading
  */
 const routes: RouteRecordRaw[] = [
+  ...['authorize', 'devices'].map(action => ({
+    path: '/lux/' + action,
+    name: 'LuxSwitch-' + action,
+    component: () => import('@/views/user/LuxSwitchView.vue'),
+    meta: { requiresAuth: true, title: 'LUX-Switch' }
+  })),
   // ==================== Setup Routes ====================
   {
     path: '/setup',
